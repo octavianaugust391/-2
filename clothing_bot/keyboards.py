@@ -3,7 +3,6 @@ from aiogram.types import (
     InlineKeyboardMarkup, InlineKeyboardButton
 )
 from aiogram.utils.keyboard import InlineKeyboardBuilder
-from config import CATEGORIES, SIZES
 
 
 def main_menu() -> ReplyKeyboardMarkup:
@@ -11,31 +10,55 @@ def main_menu() -> ReplyKeyboardMarkup:
         [KeyboardButton(text="📦 Остатки"), KeyboardButton(text="💰 Продать")],
         [KeyboardButton(text="➕ Добавить товар"), KeyboardButton(text="🏦 Банк")],
         [KeyboardButton(text="📊 Статистика"), KeyboardButton(text="📜 История")],
+        [KeyboardButton(text="⚙️ Управление")],
     ]
     return ReplyKeyboardMarkup(keyboard=kb, resize_keyboard=True)
 
 
-def categories_kb(prefix: str = "cat") -> InlineKeyboardMarkup:
+def categories_kb(categories: list, prefix: str = "cat") -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
-    for cat in CATEGORIES:
+    for cat in categories:
         builder.button(text=cat, callback_data=f"{prefix}:{cat}")
     builder.adjust(1)
     return builder.as_markup()
 
 
-def sizes_kb() -> InlineKeyboardMarkup:
+def sizes_kb(sizes: list) -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
-    for size in SIZES:
+    for size in sizes:
         builder.button(text=size, callback_data=f"size:{size}")
     builder.adjust(3)
     return builder.as_markup()
 
 
-def confirm_kb(action: str, item_id: int) -> InlineKeyboardMarkup:
+def manage_menu_kb() -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
-    builder.button(text="✅ Подтвердить", callback_data=f"{action}_yes:{item_id}")
-    builder.button(text="❌ Отмена", callback_data=f"{action}_no")
-    builder.adjust(2)
+    builder.button(text="📁 Категории", callback_data="manage:categories")
+    builder.button(text="📏 Размеры", callback_data="manage:sizes")
+    builder.button(text="🔢 Изменить остаток", callback_data="manage:quantity")
+    builder.button(text="❌ Закрыть", callback_data="cancel")
+    builder.adjust(1)
+    return builder.as_markup()
+
+
+def list_with_delete_kb(items: list, prefix: str) -> InlineKeyboardMarkup:
+    """Список элементов с кнопкой удаления"""
+    builder = InlineKeyboardBuilder()
+    for item in items:
+        builder.button(text=f"❌ {item}", callback_data=f"{prefix}_del:{item}")
+    builder.button(text="➕ Добавить", callback_data=f"{prefix}_add")
+    builder.button(text="◀️ Назад", callback_data="manage:back")
+    builder.adjust(1)
+    return builder.as_markup()
+
+
+def items_for_edit_kb(items: list) -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    for item in items:
+        label = f"{item['name']} | {item['size']} | {item['color']} ({item['quantity']} шт)"
+        builder.button(text=label, callback_data=f"editqty:{item['id']}")
+    builder.button(text="❌ Отмена", callback_data="cancel")
+    builder.adjust(1)
     return builder.as_markup()
 
 
@@ -49,7 +72,6 @@ def sell_item_kb(item_id: int) -> InlineKeyboardMarkup:
 
 def quantity_kb(item_id: int, max_qty: int) -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
-    # Кнопки количества от 1 до min(5, max_qty)
     for i in range(1, min(6, max_qty + 1)):
         builder.button(text=str(i), callback_data=f"sell:{item_id}:{i}")
     if max_qty > 5:

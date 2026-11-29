@@ -44,8 +44,39 @@ async def init_db():
                 amount REAL NOT NULL DEFAULT 0
             )
         """)
-        # Инициализируем баланс, если его ещё нет
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS categories (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL UNIQUE
+            )
+        """)
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS sizes (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL UNIQUE
+            )
+        """)
+        
+        # Инициализируем баланс
         await db.execute("INSERT OR IGNORE INTO balance (id, amount) VALUES (1, 0)")
+        
+        # Начальные категории (только если таблица пустая)
+        cursor = await db.execute("SELECT COUNT(*) FROM categories")
+        if (await cursor.fetchone())[0] == 0:
+            default_cats = [
+                "Футболки спортивные", "Футболки премиум", "Майки",
+                "Лонг", "Кепки", "Худи", "Носки"
+            ]
+            for cat in default_cats:
+                await db.execute("INSERT OR IGNORE INTO categories (name) VALUES (?)", (cat,))
+        
+        # Начальные размеры
+        cursor = await db.execute("SELECT COUNT(*) FROM sizes")
+        if (await cursor.fetchone())[0] == 0:
+            default_sizes = ["XS", "S", "M", "L", "XL", "2XL"]
+            for size in default_sizes:
+                await db.execute("INSERT OR IGNORE INTO sizes (name) VALUES (?)", (size,))
+        
         await db.commit()
 
 
@@ -235,5 +266,57 @@ async def update_quantity(item_id: int, new_quantity: int) -> bool:
 async def delete_item(item_id: int) -> bool:
     async with aiosqlite.connect(DB_PATH) as db:
         cursor = await db.execute("DELETE FROM items WHERE id = ?", (item_id,))
+        await db.commit()
+        return cursor.rowcount > 0
+
+
+# ==================== КАТЕГОРИИ ====================
+
+async def get_categories() -> List[str]:
+    async with aiosqlite.connect(DB_PATH) as db:
+        cursor = await db.execute("SELECT name FROM categories ORDER BY name")
+        rows = await cursor.fetchall()
+        return [row[0] for row in rows]
+
+
+async def add_category(name: str) -> bool:
+    async with aiosqlite.connect(DB_PATH) as db:
+        try:
+            await db.execute("INSERT INTO categories (name) VALUES (?)", (name.strip(),))
+            await db.commit()
+            return True
+        except aiosqlite.IntegrityError:
+            return False
+
+
+async def delete_category(name: str) -> bool:
+    async with aiosqlite.connect(DB_PATH) as db:
+        cursor = await db.execute("DELETE FROM categories WHERE name = ?", (name,))
+        await db.commit()
+        return cursor.rowcount > 0
+
+
+# ==================== РАЗМЕРЫ ====================
+
+async def get_sizes() -> List[str]:
+    async with aiosqlite.connect(DB_PATH) as db:
+        cursor = await db.execute("SELECT name FROM sizes ORDER BY id")
+        rows = await cursor.fetchall()
+        return [row[0] for row in rows]
+
+
+async def add_size(name: str) -> bool:
+    async with aiosqlite.connect(DB_PATH) as db:
+        try:
+            await db.execute("INSERT INTO sizes (name) VALUES (?)", (name.strip().upper(),))
+            await db.commit()
+            return True
+        except aiosqlite.IntegrityError:
+            return False
+
+
+async def delete_size(name: str) -> bool:
+    async with aiosqlite.connect(DB_PATH) as db:
+        cursor = await db.execute("DELETE FROM sizes WHERE name = ?", (name,))
         await db.commit()
         return cursor.rowcount > 0
