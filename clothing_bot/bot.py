@@ -351,13 +351,22 @@ async def add_item_quantity(message: Message, state: FSMContext):
 async def show_bank(message: Message):
     if not await check_access(message):
         return
-    balance = await get_balance()
-    await message.answer(
-        f"🏦 <b>Текущий баланс</b>\n\n"
-        f"<b>{balance:.0f} ₽</b>",
-        parse_mode=ParseMode.HTML,
-        reply_markup=main_menu()
+    stats = await get_stats()
+    
+    text = (
+        f"🏦 <b>Банк</b>\n\n"
+        f"<b>Деньги от продаж:</b>\n"
+        f"• Выручка: <b>{stats['total_sales']:.0f} ₽</b>\n"
+        f"• Себестоимость проданного: {stats['sold_cost']:.0f} ₽\n"
+        f"• Прибыль: <b>{stats['total_profit']:.0f} ₽</b>\n\n"
+        f"<b>Вложения в товар:</b>\n"
+        f"• Всего потрачено на закуп: <b>{stats['total_invested']:.0f} ₽</b>\n"
+        f"• Из них уже отбито продажами: {stats['sold_cost']:.0f} ₽\n"
+        f"• Ещё на складе (не отбито): <b>{stats['remaining_to_cover']:.0f} ₽</b>\n\n"
+        f"📦 Товаров на складе: {stats['total_items']} шт"
     )
+    
+    await message.answer(text, parse_mode=ParseMode.HTML, reply_markup=main_menu())
 
 
 # ==================== СТАТИСТИКА ====================
@@ -369,8 +378,8 @@ async def show_stats(message: Message):
     stats = await get_stats()
     await message.answer(
         f"📊 <b>Статистика</b>\n\n"
-        f"🏦 Баланс: <b>{stats['balance']:.0f} ₽</b>\n"
-        f"📦 Товаров на складе: <b>{stats['total_items']} шт</b>\n\n"
+        f"📦 Товаров на складе: <b>{stats['total_items']} шт</b>\n"
+        f"💰 Себестоимость остатков: {stats['stock_cost']:.0f} ₽\n\n"
         f"<b>За сегодня:</b>\n"
         f"• Продаж: {stats['today_count']}\n"
         f"• Выручка: {stats['today_sales']:.0f} ₽\n"
@@ -378,7 +387,8 @@ async def show_stats(message: Message):
         f"<b>За всё время:</b>\n"
         f"• Продаж: {stats['sales_count']}\n"
         f"• Выручка: {stats['total_sales']:.0f} ₽\n"
-        f"• Прибыль: {stats['total_profit']:.0f} ₽",
+        f"• Себестоимость проданного: {stats['sold_cost']:.0f} ₽\n"
+        f"• Прибыль: <b>{stats['total_profit']:.0f} ₽</b>",
         parse_mode=ParseMode.HTML,
         reply_markup=main_menu()
     )

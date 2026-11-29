@@ -167,9 +167,9 @@ async def get_stats() -> Dict[str, Any]:
     async with aiosqlite.connect(DB_PATH) as db:
         # Общая сумма продаж и прибыль
         cursor = await db.execute(
-            "SELECT COALESCE(SUM(sell_price * quantity), 0), COALESCE(SUM(profit), 0), COUNT(*) FROM sales"
+            "SELECT COALESCE(SUM(sell_price * quantity), 0), COALESCE(SUM(profit), 0), COALESCE(SUM(purchase_price * quantity), 0), COUNT(*) FROM sales"
         )
-        total_sales, total_profit, sales_count = await cursor.fetchone()
+        total_sales, total_profit, sold_cost, sales_count = await cursor.fetchone()
         
         # Продажи за сегодня
         today = datetime.now().date().isoformat()
@@ -183,16 +183,26 @@ async def get_stats() -> Dict[str, Any]:
         )
         today_sales, today_profit, today_count = await cursor.fetchone()
         
-        # Количество товаров на складе
-        cursor = await db.execute("SELECT COALESCE(SUM(quantity), 0) FROM items")
-        total_items = (await cursor.fetchone())[0]
+        # Количество товаров на складе и их себестоимость
+        cursor = await db.execute("SELECT COALESCE(SUM(quantity), 0), COALESCE(SUM(purchase_price * quantity), 0) FROM items")
+        total_items, stock_cost = await cursor.fetchone()
+        
+        # Всего вложено в товар = себестоимость проданного + себестоимость остатков
+        total_invested = sold_cost + stock_cost
+        
+        # Сколько ещё не отбито (себестоимость, которая ещё "висит" в товаре)
+        remaining_to_cover = stock_cost
         
         balance = await get_balance()
         
         return {
             "balance": balance,
-            "total_sales": total_sales,
-            "total_profit": total_profit,
+            "total_sales": total_sales,          # Выручка
+            "total_profit": total_profit,        # Прибыль
+            "sold_cost": sold_cost,              # Себестоимость проданного
+            "stock_cost": stock_cost,            # Себестоимость остатков на складе
+            "total_invested": total_invested,    # Всего вложено в закупки
+            "remaining_to_cover": remaining_to_cover,  # Ещё не отбито
             "sales_count": sales_count,
             "today_sales": today_sales,
             "today_profit": today_profit,
