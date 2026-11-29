@@ -1,0 +1,229 @@
+import aiosqlite
+from datetime import datetime
+from typing import Optional, List, Dict, Any
+
+DB_PATH = "clothing_bot.db"
+
+
+async def init_db():
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS items (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                category TEXT NOT NULL,
+                size TEXT NOT NULL,
+                color TEXT NOT NULL,
+                purchase_price REAL NOT NULL,
+                sell_price REAL NOT NULL,
+                quantity INTEGER NOT NULL DEFAULT 0,
+                photo_file_id TEXT,
+                created_at TEXT NOT NULL
+            )
+        """)
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS sales (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                item_id INTEGER NOT NULL,
+                item_name TEXT NOT NULL,
+                category TEXT NOT NULL,
+                size TEXT NOT NULL,
+                color TEXT NOT NULL,
+                quantity INTEGER NOT NULL,
+                purchase_price REAL NOT NULL,
+                sell_price REAL NOT NULL,
+                profit REAL NOT NULL,
+                sold_by INTEGER NOT NULL,
+                created_at TEXT NOT NULL,
+                FOREIGN KEY (item_id) REFERENCES items (id)
+            )
+        """)
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS balance (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                amount REAL NOT NULL DEFAULT 0
+            )
+        """)
+        # Инициализируем баланс, если его ещё нет
+        await db.execute("INSERT OR IGNORE INTO balance (id, amount) VALUES (1, 0)")
+        await db.commit()
+
+
+async def add_item(
+    name: str,
+    category: str,
+    size: str,
+    color: str,
+    purchase_price: float,
+    sell_price: float,
+    quantity: int,
+    photo_file_id: Optional[str] = None
+) -> int:
+    async with aiosqlite.connect(DB_PATH) as db:
+        cursor = await db.execute(
+            """
+            INSERT INTO items (name, category, size, color, purchase_price, sell_price, quantity, photo_file_id, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (name, category, size, color, purchase_price, sell_price, quantity, photo_file_id, datetime.now().isoformat())
+        )
+        await db.commit()
+        return cursor.lastrowid
+
+
+async def get_items_by_category(category: str) -> List[Dict[str, Any]]:
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cursor = await db.execute(
+            "SELECT * FROM items WHERE category = ? AND quantity > 0 ORDER BY name, size, color",
+            (category,)
+        )
+        rows = await cursor.fetchall()
+        return [dict(row) for row in rows]
+
+
+async def get_all_items() -> List[Dict[str, Any]]:
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cursor = await db.execute(
+            "SELECT * FROM items WHERE quantity > 0 ORDER BY category, name, size, color"
+        )
+        rows = await cursor.fetchall()
+        return [dict(row) for row in rows]
+
+
+async def get_item(item_id: int) -> Optional[Dict[str, Any]]:
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cursor = await db.execute("SELECT * FROM items WHERE id = ?", (item_id,))
+        row = await cursor.fetchone()
+        return dict(row) if row else None
+
+
+async def sell_item(item_id: int, quantity: int, sold_by: int) -> Optional[Dict[str, Any]]:
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        
+        # Получаем товар
+        cursor = await db.execute("SELECT * FROM items WHERE id = ?", (item_id,))
+        item = await cursor.fetchone()
+        if not item:
+            return None
+        
+        item = dict(item)
+        if item["quantity"] < quantity:
+            return None
+        
+        profit = (item["sell_price"] - item["purchase_price"]) * quantity
+        total_sum = item["sell_price"] * quantity
+        
+        # Уменьшаем количество
+        new_qty = item["quantity"] - quantity
+        await db.execute(
+            "UPDATE items SET quantity = ? WHERE id = ?",
+            (new_qty, item_id)
+        )
+        
+        # Записываем продажу
+        await db.execute(
+            """
+            INSERT INTO sales (item_id, item_name, category, size, color, quantity, 
+                             purchase_price, sell_price, profit, sold_by, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                item_id, item["name"], item["category"], item["size"], item["color"],
+                quantity, item["purchase_price"], item["sell_price"], profit,
+                sold_by, datetime.now().isoformat()
+            )
+        )
+        
+        # Обновляем баланс
+        await db.execute(
+            "UPDATE balance SET amount = amount + ? WHERE id = 1",
+            (total_sum,)
+        )
+        
+        await db.commit()
+        
+        return {
+            "item_name": item["name"],
+            "quantity": quantity,
+            "sell_price": item["sell_price"],
+            "total": total_sum,
+            "profit": profit,
+            "remaining": new_qty
+        }
+
+
+async def get_balance() -> float:
+    async with aiosqlite.connect(DB_PATH) as db:
+        cursor = await db.execute("SELECT amount FROM balance WHERE id = 1")
+        row = await cursor.fetchone()
+        return row[0] if row else 0.0
+
+
+async def get_stats() -> Dict[str, Any]:
+    async with aiosqlite.connect(DB_PATH) as db:
+        # Общая сумма продаж и прибыль
+        cursor = await db.execute(
+            "SELECT COALESCE(SUM(sell_price * quantity), 0), COALESCE(SUM(profit), 0), COUNT(*) FROM sales"
+        )
+        total_sales, total_profit, sales_count = await cursor.fetchone()
+        
+        # Продажи за сегодня
+        today = datetime.now().date().isoformat()
+        cursor = await db.execute(
+            """
+            SELECT COALESCE(SUM(sell_price * quantity), 0), COALESCE(SUM(profit), 0), COUNT(*) 
+            FROM sales 
+            WHERE date(created_at) = ?
+            """,
+            (today,)
+        )
+        today_sales, today_profit, today_count = await cursor.fetchone()
+        
+        # Количество товаров на складе
+        cursor = await db.execute("SELECT COALESCE(SUM(quantity), 0) FROM items")
+        total_items = (await cursor.fetchone())[0]
+        
+        balance = await get_balance()
+        
+        return {
+            "balance": balance,
+            "total_sales": total_sales,
+            "total_profit": total_profit,
+            "sales_count": sales_count,
+            "today_sales": today_sales,
+            "today_profit": today_profit,
+            "today_count": today_count,
+            "total_items": total_items,
+        }
+
+
+async def get_recent_sales(limit: int = 10) -> List[Dict[str, Any]]:
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cursor = await db.execute(
+            "SELECT * FROM sales ORDER BY created_at DESC LIMIT ?",
+            (limit,)
+        )
+        rows = await cursor.fetchall()
+        return [dict(row) for row in rows]
+
+
+async def update_quantity(item_id: int, new_quantity: int) -> bool:
+    async with aiosqlite.connect(DB_PATH) as db:
+        cursor = await db.execute(
+            "UPDATE items SET quantity = ? WHERE id = ?",
+            (new_quantity, item_id)
+        )
+        await db.commit()
+        return cursor.rowcount > 0
+
+
+async def delete_item(item_id: int) -> bool:
+    async with aiosqlite.connect(DB_PATH) as db:
+        cursor = await db.execute("DELETE FROM items WHERE id = ?", (item_id,))
+        await db.commit()
+        return cursor.rowcount > 0
