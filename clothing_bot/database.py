@@ -1,8 +1,10 @@
 import aiosqlite
+import os
 from datetime import datetime
 from typing import Optional, List, Dict, Any
 
-DB_PATH = "clothing_bot.db"
+# Если есть папка /data (Railway Volume) — сохраняем базу туда, чтобы данные не терялись
+DB_PATH = "/data/clothing_bot.db" if os.path.exists("/data") else "clothing_bot.db"
 
 
 async def init_db():
@@ -320,3 +322,49 @@ async def delete_size(name: str) -> bool:
         cursor = await db.execute("DELETE FROM sizes WHERE name = ?", (name,))
         await db.commit()
         return cursor.rowcount > 0
+
+
+async def update_item_field(item_id: int, field: str, value) -> bool:
+    """Обновляет одно поле товара. field: name, category, size, color, purchase_price, sell_price, quantity"""
+    allowed = {
+        "name": "name",
+        "category": "category",
+        "size": "size",
+        "color": "color",
+        "purchase_price": "purchase_price",
+        "sell_price": "sell_price",
+        "quantity": "quantity",
+    }
+    if field not in allowed:
+        return False
+    column = allowed[field]
+    async with aiosqlite.connect(DB_PATH) as db:
+        cursor = await db.execute(
+            f"UPDATE items SET {column} = ? WHERE id = ?",
+            (value, item_id)
+        )
+        await db.commit()
+        return cursor.rowcount > 0
+
+
+async def get_low_stock_items(threshold: int = 2) -> List[Dict[str, Any]]:
+    """Товары, у которых остаток <= threshold"""
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cursor = await db.execute(
+            "SELECT * FROM items WHERE quantity <= ? AND quantity >= 0 ORDER BY quantity ASC, category, name",
+            (threshold,)
+        )
+        rows = await cursor.fetchall()
+        return [dict(row) for row in rows]
+
+
+async def get_all_items_for_export() -> List[Dict[str, Any]]:
+    """Все товары для выгрузки (включая нулевые остатки)"""
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cursor = await db.execute(
+            "SELECT * FROM items ORDER BY category, name, size, color"
+        )
+        rows = await cursor.fetchall()
+        return [dict(row) for row in rows]

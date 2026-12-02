@@ -10,6 +10,7 @@ def main_menu() -> ReplyKeyboardMarkup:
         [KeyboardButton(text="📦 Остатки"), KeyboardButton(text="💰 Продать")],
         [KeyboardButton(text="➕ Добавить товар"), KeyboardButton(text="🏦 Банк")],
         [KeyboardButton(text="📊 Статистика"), KeyboardButton(text="📜 История")],
+        [KeyboardButton(text="⚠️ Низкие остатки"), KeyboardButton(text="📥 Excel")],
         [KeyboardButton(text="⚙️ Управление")],
     ]
     return ReplyKeyboardMarkup(keyboard=kb, resize_keyboard=True)
@@ -35,9 +36,24 @@ def manage_menu_kb() -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
     builder.button(text="📁 Категории", callback_data="manage:categories")
     builder.button(text="📏 Размеры", callback_data="manage:sizes")
+    builder.button(text="✏️ Редактировать товар", callback_data="manage:edit")
     builder.button(text="🔢 Изменить остаток", callback_data="manage:quantity")
     builder.button(text="❌ Закрыть", callback_data="cancel")
     builder.adjust(1)
+    return builder.as_markup()
+
+
+def edit_item_fields_kb(item_id: int) -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    builder.button(text="Название", callback_data=f"editfield:name:{item_id}")
+    builder.button(text="Категория", callback_data=f"editfield:category:{item_id}")
+    builder.button(text="Размер", callback_data=f"editfield:size:{item_id}")
+    builder.button(text="Цвет", callback_data=f"editfield:color:{item_id}")
+    builder.button(text="Закуп цена", callback_data=f"editfield:purchase:{item_id}")
+    builder.button(text="Цена продажи", callback_data=f"editfield:sell:{item_id}")
+    builder.button(text="Количество", callback_data=f"editfield:quantity:{item_id}")
+    builder.button(text="✅ Готово", callback_data="cancel")
+    builder.adjust(2)
     return builder.as_markup()
 
 

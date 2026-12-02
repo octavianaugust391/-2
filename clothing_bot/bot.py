@@ -1,8 +1,13 @@
 import asyncio
 import logging
+import io
+from datetime import datetime
+from openpyxl import Workbook
+from openpyxl.styles import Font, Alignment, Border, Side, PatternFill
+
 from aiogram import Bot, Dispatcher, F
 from aiogram.filters import Command, CommandStart
-from aiogram.types import Message, CallbackQuery, ContentType
+from aiogram.types import Message, CallbackQuery, ContentType, BufferedInputFile
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.fsm.storage.memory import MemoryStorage
@@ -13,12 +18,13 @@ from database import (
     init_db, add_item, get_items_by_category, get_all_items,
     get_item, sell_item, get_balance, get_stats, get_recent_sales,
     get_categories, add_category, delete_category,
-    get_sizes, add_size, delete_size, update_quantity
+    get_sizes, add_size, delete_size, update_quantity, update_item_field,
+    get_low_stock_items, get_all_items_for_export
 )
 from keyboards import (
     main_menu, categories_kb, sizes_kb, sell_item_kb,
     quantity_kb, cancel_kb, manage_menu_kb, list_with_delete_kb,
-    items_for_edit_kb
+    items_for_edit_kb, edit_item_fields_kb
 )
 
 logging.basicConfig(level=logging.INFO)
@@ -49,6 +55,7 @@ class Manage(StatesGroup):
     waiting_for_new_category = State()
     waiting_for_new_size = State()
     waiting_for_new_quantity = State()
+    waiting_for_edit_value = State()
 
 
 # ==================== ПРОВЕРКА ДОСТУПА ====================
@@ -217,14 +224,20 @@ async def process_sell(callback: CallbackQuery):
         await callback.answer("Не удалось продать (нет такого количества)", show_alert=True)
         return
 
-    await callback.message.answer(
+    text = (
         f"✅ <b>Продано!</b>\n\n"
         f"Товар: {result['item_name']}\n"
         f"Количество: {result['quantity']} шт\n"
         f"Сумма: <b>{result['total']:.0f} ₽</b>\n"
         f"Прибыль: <b>{result['profit']:.0f} ₽</b>\n"
         f"Осталось: {result['remaining']} шт\n\n"
-        f"Деньги добавлены в Банк 🏦",
+        f"Деньги добавлены в Банк 🏦"
+    )
+    if result['remaining'] <= 2:
+        text += f"\n\n⚠️ <b>Внимание:</b> остаток низкий ({result['remaining']} шт)!"
+
+    await callback.message.answer(
+        text,
         parse_mode=ParseMode.HTML,
         reply_markup=main_menu()
     )
@@ -441,6 +454,123 @@ async def show_history(message: Message):
     )
 
 
+# ==================== НИЗКИЕ ОСТАТКИ ====================
+
+@dp.message(F.text == "⚠️ Низкие остатки")
+async def show_low_stock(message: Message):
+    if not await check_access(message):
+        return
+
+    items = await get_low_stock_items(threshold=2)
+
+    if not items:
+        await message.answer(
+            "✅ Всё хорошо!\n\nНет товаров с остатком 2 шт и меньше.",
+            reply_markup=main_menu()
+        )
+        return
+
+    lines = [f"⚠️ <b>Низкие остатки</b> (≤ 2 шт)\n"]
+    for item in items:
+        lines.append(
+            f"• <b>{item['name']}</b> ({item['size']}/{item['color']})\n"
+            f"  {item['category']} — остаток: <b>{item['quantity']} шт</b>"
+        )
+
+    await message.answer(
+        "\n".join(lines),
+        parse_mode=ParseMode.HTML,
+        reply_markup=main_menu()
+    )
+
+
+# ==================== ВЫГРУЗКА В EXCEL ====================
+
+@dp.message(F.text == "📥 Excel")
+async def export_excel(message: Message):
+    if not await check_access(message):
+        return
+
+    items = await get_all_items_for_export()
+    if not items:
+        await message.answer("На складе пока нет товаров.", reply_markup=main_menu())
+        return
+
+    await message.answer("Формирую файл Excel...")
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Остатки"
+
+    headers = [
+        "№", "Название", "Категория", "Размер", "Цвет",
+        "Закуп ₽", "Продажа ₽", "Прибыль ₽", "Количество", "Сумма закупа ₽", "Сумма продажи ₽"
+    ]
+
+    header_font = Font(bold=True, color="FFFFFF")
+    header_fill = PatternFill("solid", fgColor="4472C4")
+    thin = Border(
+        left=Side(style='thin'),
+        right=Side(style='thin'),
+        top=Side(style='thin'),
+        bottom=Side(style='thin')
+    )
+
+    for col, header in enumerate(headers, 1):
+        cell = ws.cell(row=1, column=col, value=header)
+        cell.font = header_font
+        cell.fill = header_fill
+        cell.alignment = Alignment(horizontal="center")
+        cell.border = thin
+
+    for i, item in enumerate(items, 1):
+        profit = item["sell_price"] - item["purchase_price"]
+        row = [
+            i,
+            item["name"],
+            item["category"],
+            item["size"],
+            item["color"],
+            item["purchase_price"],
+            item["sell_price"],
+            profit,
+            item["quantity"],
+            item["purchase_price"] * item["quantity"],
+            item["sell_price"] * item["quantity"],
+        ]
+        for col, value in enumerate(row, 1):
+            cell = ws.cell(row=i + 1, column=col, value=value)
+            cell.border = thin
+            if col >= 6:
+                cell.alignment = Alignment(horizontal="right")
+
+    # Ширина колонок
+    widths = [5, 25, 20, 10, 12, 12, 12, 12, 12, 15, 15]
+    for i, width in enumerate(widths, 1):
+        ws.column_dimensions[chr(64 + i)].width = width
+
+    # Итоговая строка
+    total_row = len(items) + 2
+    ws.cell(row=total_row, column=1, value="ИТОГО").font = Font(bold=True)
+    ws.cell(row=total_row, column=9, value=f"=SUM(I2:I{len(items)+1})").font = Font(bold=True)
+    ws.cell(row=total_row, column=10, value=f"=SUM(J2:J{len(items)+1})").font = Font(bold=True)
+    ws.cell(row=total_row, column=11, value=f"=SUM(K2:K{len(items)+1})").font = Font(bold=True)
+
+    buffer = io.BytesIO()
+    wb.save(buffer)
+    buffer.seek(0)
+
+    filename = f"ostatki_{datetime.now().strftime('%Y-%m-%d_%H-%M')}.xlsx"
+    file = BufferedInputFile(buffer.read(), filename=filename)
+
+    await message.answer_document(
+        document=file,
+        caption=f"📥 Остатки на {datetime.now().strftime('%d.%m.%Y %H:%M')}\n"
+                f"Товаров: {len(items)} позиций",
+        reply_markup=main_menu()
+    )
+
+
 # ==================== УПРАВЛЕНИЕ ====================
 
 @dp.message(F.text == "⚙️ Управление")
@@ -550,7 +680,178 @@ async def size_delete(callback: CallbackQuery):
     await callback.answer()
 
 
-# --- Изменение остатка ---
+# --- Редактирование товара ---
+
+@dp.callback_query(F.data == "manage:edit")
+async def manage_edit_start(callback: CallbackQuery):
+    items = await get_all_items()
+    if not items:
+        await callback.message.answer("На складе пока нет товаров.", reply_markup=main_menu())
+        await callback.answer()
+        return
+    await callback.message.answer(
+        "Выбери товар для редактирования:",
+        reply_markup=items_for_edit_kb(items)
+    )
+    await callback.answer()
+
+
+@dp.callback_query(F.data.startswith("editqty:"))
+async def edit_item_choose(callback: CallbackQuery):
+    """Выбор товара — показываем текущие данные и кнопки полей"""
+    item_id = int(callback.data.split(":")[1])
+    item = await get_item(item_id)
+    if not item:
+        await callback.answer("Товар не найден", show_alert=True)
+        return
+
+    text = (
+        f"✏️ <b>Редактирование товара</b>\n\n"
+        f"Название: <b>{item['name']}</b>\n"
+        f"Категория: {item['category']}\n"
+        f"Размер: {item['size']}\n"
+        f"Цвет: {item['color']}\n"
+        f"Закуп: {item['purchase_price']:.0f} ₽\n"
+        f"Продажа: {item['sell_price']:.0f} ₽\n"
+        f"Остаток: {item['quantity']} шт\n\n"
+        f"Что хочешь изменить?"
+    )
+    await callback.message.answer(
+        text,
+        parse_mode=ParseMode.HTML,
+        reply_markup=edit_item_fields_kb(item_id)
+    )
+    await callback.answer()
+
+
+@dp.callback_query(F.data.startswith("editfield:"))
+async def edit_field_start(callback: CallbackQuery, state: FSMContext):
+    parts = callback.data.split(":")
+    field = parts[1]
+    item_id = int(parts[2])
+    item = await get_item(item_id)
+    if not item:
+        await callback.answer("Товар не найден", show_alert=True)
+        return
+
+    await state.update_data(edit_item_id=item_id, edit_field=field)
+
+    if field == "category":
+        cats = await get_categories()
+        await callback.message.answer(
+            "Выбери новую категорию:",
+            reply_markup=categories_kb(cats, f"setcat:{item_id}")
+        )
+        await callback.answer()
+        return
+
+    if field == "size":
+        sizes = await get_sizes()
+        await callback.message.answer(
+            "Выбери новый размер:",
+            reply_markup=sizes_kb(sizes)
+        )
+        # Сохраняем, что это именно редактирование размера
+        await state.update_data(edit_field="size")
+        await state.set_state(Manage.waiting_for_edit_value)
+        await callback.answer()
+        return
+
+    field_names = {
+        "name": "новое название",
+        "color": "новый цвет",
+        "purchase": "новую закупочную цену (числом)",
+        "sell": "новую цену продажи (числом)",
+        "quantity": "новое количество (числом)",
+    }
+    await state.set_state(Manage.waiting_for_edit_value)
+    await callback.message.answer(f"Введи {field_names.get(field, 'новое значение')}:")
+    await callback.answer()
+
+
+@dp.callback_query(F.data.startswith("setcat:"))
+async def edit_category_set(callback: CallbackQuery):
+    # setcat:ITEM_ID:Category Name
+    parts = callback.data.split(":", 2)
+    item_id = int(parts[1])
+    category = parts[2]
+    await update_item_field(item_id, "category", category)
+    item = await get_item(item_id)
+    await callback.message.answer(
+        f"✅ Категория изменена на «{category}»\n\n"
+        f"Что ещё изменить?",
+        reply_markup=edit_item_fields_kb(item_id)
+    )
+    await callback.answer()
+
+
+@dp.callback_query(F.data.startswith("size:"))
+async def edit_size_set(callback: CallbackQuery, state: FSMContext):
+    """Обработка выбора размера при редактировании"""
+    current_state = await state.get_state()
+    if current_state != Manage.waiting_for_edit_value.state:
+        # Это может быть добавление товара — пропускаем, если не режим редактирования
+        return
+
+    data = await state.get_data()
+    if data.get("edit_field") != "size":
+        return
+
+    size = callback.data.split(":", 1)[1]
+    item_id = data["edit_item_id"]
+    await update_item_field(item_id, "size", size)
+    await state.clear()
+    await callback.message.answer(
+        f"✅ Размер изменён на «{size}»\n\nЧто ещё изменить?",
+        reply_markup=edit_item_fields_kb(item_id)
+    )
+    await callback.answer()
+
+
+@dp.message(Manage.waiting_for_edit_value)
+async def edit_field_finish(message: Message, state: FSMContext):
+    data = await state.get_data()
+    item_id = data["edit_item_id"]
+    field = data["edit_field"]
+    text = message.text.strip()
+
+    try:
+        if field == "name":
+            await update_item_field(item_id, "name", text)
+            msg = f"✅ Название изменено на «{text}»"
+        elif field == "color":
+            await update_item_field(item_id, "color", text)
+            msg = f"✅ Цвет изменён на «{text}»"
+        elif field == "purchase":
+            value = float(text.replace(",", "."))
+            await update_item_field(item_id, "purchase_price", value)
+            msg = f"✅ Закупочная цена изменена на {value:.0f} ₽"
+        elif field == "sell":
+            value = float(text.replace(",", "."))
+            await update_item_field(item_id, "sell_price", value)
+            msg = f"✅ Цена продажи изменена на {value:.0f} ₽"
+        elif field == "quantity":
+            value = int(text)
+            if value < 0:
+                raise ValueError
+            await update_item_field(item_id, "quantity", value)
+            msg = f"✅ Количество изменено на {value} шт"
+        else:
+            await message.answer("Неизвестное поле")
+            await state.clear()
+            return
+    except ValueError:
+        await message.answer("Введи корректное значение (число):")
+        return
+
+    await state.clear()
+    await message.answer(
+        f"{msg}\n\nЧто ещё изменить?",
+        reply_markup=edit_item_fields_kb(item_id)
+    )
+
+
+# --- Изменение остатка (быстрый способ) ---
 
 @dp.callback_query(F.data == "manage:quantity")
 async def manage_quantity_start(callback: CallbackQuery):
@@ -562,24 +863,6 @@ async def manage_quantity_start(callback: CallbackQuery):
     await callback.message.answer(
         "Выбери товар, у которого хочешь изменить количество:",
         reply_markup=items_for_edit_kb(items)
-    )
-    await callback.answer()
-
-
-@dp.callback_query(F.data.startswith("editqty:"))
-async def edit_quantity_choose(callback: CallbackQuery, state: FSMContext):
-    item_id = int(callback.data.split(":")[1])
-    item = await get_item(item_id)
-    if not item:
-        await callback.answer("Товар не найден", show_alert=True)
-        return
-    await state.update_data(edit_item_id=item_id)
-    await state.set_state(Manage.waiting_for_new_quantity)
-    await callback.message.answer(
-        f"Товар: <b>{item['name']}</b> ({item['size']}/{item['color']})\n"
-        f"Текущий остаток: <b>{item['quantity']} шт</b>\n\n"
-        f"Введи новое количество:",
-        parse_mode=ParseMode.HTML
     )
     await callback.answer()
 
